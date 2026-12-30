@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>計画カレンダー</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="計画">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<!--
+  計画カレンダーのページ。中身（予定や計画）は持たず、持ち主の Google Apps Script から読む。
+  送り先と鍵は URL の # の後ろ（サーバーに送られない部分）か、この端末の中にだけある。
+-->
+</head>
+<body>
+<div id="app" hidden>
+  <header class="bar">
+    <button class="txt back" id="back" type="button" hidden></button>
+    <div class="seg" role="group" aria-label="表示の切り替え">
+      <button type="button" data-view="month" aria-pressed="true">月</button>
+      <button type="button" data-view="day" aria-pressed="false">日</button>
+      <button type="button" data-view="list" aria-pressed="false">リスト</button>
+    </div>
+    <button class="icon" id="add" type="button" aria-label="予定を追加"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg></button>
+  </header>
+  <p class="sync" id="sync" role="status" hidden></p>
+  <main id="main"></main>
+  <nav class="tools" aria-label="操作">
+    <button class="txt" id="today" type="button">今日</button>
+    <button class="txt" id="openNote" type="button">Claudeに伝える</button>
+    <button class="txt" id="openInbox" type="button">提案<span class="badge" id="badge" hidden></span></button>
+    <button class="txt" id="openSet" type="button">表示</button>
+  </nav>
+</div>
+<section id="setup" class="setup" hidden aria-labelledby="setupTitle">
+  <h1 id="setupTitle">計画カレンダー</h1>
+  <p id="setupMsg" class="err" hidden></p>
+  <label for="setupUrl">鍵の付いたURLを貼り付けてください</label>
+  <textarea id="setupUrl" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec?k=…"></textarea>
+  <button class="fill" id="setupSave" type="button">保存</button>
+  <p class="sub">Apps Script のウェブアプリのURL（/exec で終わるもの）の後ろに ?k=… を付けたものです。この端末の中にだけ保存されます。</p>
+</section>
+<dialog id="sheet" aria-labelledby="sheetTitle"></dialog>
+<dialog id="ask" class="ask"></dialog>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="cal.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
