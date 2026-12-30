@@ -174,11 +174,34 @@ function renderSync() {
   $('badge').hidden = !n;
 }
 
-// ---------------------------------------------------------------- 画面
+// ---------------------------------------------------------------- 画面（iPhone の標準カレンダーの動きに合わせる）
+const MODES = {
+  month: [['compact', 'コンパクト'], ['stack', 'スタック'], ['detail', '詳細'], ['list', 'リスト']],
+  day: [['one', '1日'], ['two', '複数日'], ['list', 'リスト']],
+};
+const ICON = {
+  back: 'M15 5l-7 7 7 7', plus: 'M12 5v14M5 12h14', x: 'M6.5 6.5l11 11M17.5 6.5l-11 11', check: 'M5 12.5l4.5 4.5L19 7.5',
+  find: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0M15.3 15.3L20.5 20.5',
+  cal: 'M5 6h14a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 19 20H5a1.5 1.5 0 0 1-1.5-1.5v-11A1.5 1.5 0 0 1 5 6M3.5 10.5h17M8 3.5V6M16 3.5V6',
+  tray: 'M3.5 13.5L6.2 5h11.6l2.7 8.5V19h-17zM3.5 13.5h5l1.3 2.5h4.4l1.3-2.5h5',
+  compact: 'M4 5h16M4 9.7h16M4 14.3h16M4 19h16', stack: 'M4 4.5h16v6H4zM4 13.5h16v6H4z', detail: 'M4 4.5h16v15H4zM7.5 9h9M7.5 12.5h9M7.5 16h5',
+  list: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01', one: 'M6.5 4.5h11v15h-11z', two: 'M3.5 4.5h7.5v15H3.5zM13 4.5h7.5v15H13z',
+};
+function svg(name) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('aria-hidden', 'true');
+  p.setAttribute('d', ICON[name]);
+  s.append(p);
+  return s;
+}
+const mode = { month: 'detail', day: 'one' };
+for (const [k, v] of Object.entries(load('keikaku.mode.v1', {}))) if (MODES[k] && MODES[k].some(([m]) => m === v)) mode[k] = v;
 let view = 'month';
 let sel = today();
-let listDays = 60;
 let query = '';
+let cur = { key: '' }; // いま出ている画面。refresh（中身だけ作り直す）と enter（sel の場所を出す）を持つ
 const hidden = new Set(load('keikaku.hidden.v1', []));
 function items(from, to) {
   const all = C.expand(data, from, to, data.view).filter((x) => !hidden.has(x.cal));
@@ -193,45 +216,126 @@ function items(from, to) {
 }
 const time = (x) => (x.allDay ? '終日' : `${tm(x.s)}〜${x.e === 1440 ? '24:00' : tm(x.e)}`);
 const STATE = { done: 'できた', part: '一部', miss: 'できなかった' };
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-function render() {
+function render(enter) {
   if (!conn) return;
-  document.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
-  const back = $('back');
-  back.hidden = view === 'year' || view === 'list';
-  back.textContent = view === 'day' ? `‹ ${+sel.slice(5, 7)}月` : `‹ ${sel.slice(0, 4)}年`;
-  const main = $('main');
-  main.className = view;
-  main.replaceChildren(...{ year: yearView, month: monthView, day: dayView, list: listView }[view]());
+  const key = mode[view] ? `${view} ${mode[view]}` : view;
+  const fresh = key !== cur.key;
+  if (fresh) {
+    if (cur.leave) cur.leave();
+    cur = { key, ...{ year: yearView, month: mode.month === 'list' ? monthList : monthScroll, day: mode.day === 'list' ? dayList : dayPages, find: findView }[view]() };
+    $('main').className = key;
+    $('main').replaceChildren(...cur.body);
+    $('sub').replaceChildren(...(cur.head || []));
+  }
+  renderBar();
+  if (fresh || enter) cur.enter(!fresh);
+  else cur.refresh();
   renderSync();
 }
-function go(v, d) { view = v; if (d) sel = d; render(); if (v !== 'day') scrollTo(0, 0); else toNow(); }
+const DEPTH = { year: 0, month: 1, day: 2 };
+/** 画面を移る。el から移るときは、その場所から広がるように見せる */
+function go(v, d, el) {
+  const step = (DEPTH[v] ?? 1) - (DEPTH[view] ?? 1);
+  const r = el && el.getBoundingClientRect();
+  if (d) sel = d;
+  view = v;
+  render(true);
+  if (step && !calm()) {
+    const m = $('main').getBoundingClientRect();
+    const x = r ? r.left + r.width / 2 - m.left : m.width / 2;
+    const y = (r ? r.top + r.height / 2 : innerHeight / 2) - m.top;
+    $('main').animate([{ opacity: 0, transform: `scale(${step > 0 ? 0.86 : 1.12})`, transformOrigin: `${x}px ${y}px` }, { opacity: 1, transform: 'none', transformOrigin: `${x}px ${y}px` }], { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  }
+}
+/** 保存した予定が見えるところへ移る。もう見えていれば動かさない */
+function reveal(d) {
+  if (!d || view === 'year' || view === 'find' || mode[view] === 'list' && view === 'day') return render();
+  const far = view === 'month' && mode.month !== 'list' ? monthIndex(d) !== monthIndex(sel) : d !== sel;
+  if (far) go(view, d); else render();
+}
+function renderBar() {
+  const back = $('back');
+  back.hidden = view === 'year';
+  const t = { month: `${sel.slice(0, 4)}年`, day: `${+sel.slice(5, 7)}月`, find: '' }[view];
+  back.replaceChildren(svg(view === 'find' ? 'x' : 'back'), ...(t ? [t] : []));
+  back.setAttribute('aria-label', view === 'find' ? '検索を閉じる' : `${t}の表示に戻る`);
+  $('mode').hidden = !mode[view];
+  if (mode[view]) $('mode').replaceChildren(svg(mode[view]));
+  $('find').hidden = view === 'find';
+}
+function openMenu() {
+  $('menu').replaceChildren(...MODES[view].map(([k, t]) => h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(mode[view] === k), onclick: () => {
+    $('menu').hidePopover();
+    mode[view] = k;
+    store('keikaku.mode.v1', mode);
+    render(true);
+  } }, h('span', { class: 'tick' }, mode[view] === k && svg('check')), h('span', {}, t), svg(k))));
+  $('menu').showPopover();
+}
 
-function monthStart(d) { return d.slice(0, 8) + '01'; }
-function shiftMonth(d, n) {
-  const m = +d.slice(0, 4) * 12 + +d.slice(5, 7) - 1 + n;
-  const first = `${Math.floor(m / 12)}-${pad((m % 12) + 1)}-01`;
-  const last = C.addDays(first, 31).slice(0, 8) + '01';
-  const day = Math.min(+d.slice(8), C.diff(first, last));
-  return first.slice(0, 8) + pad(day);
+// 年と月は、前後に長く続く1枚の画面として並べる
+const Y0 = +today().slice(0, 4) - 6;
+const YN = 17;
+const monthAt = (i) => `${Y0 + Math.floor(i / 12)}-${pad((i % 12) + 1)}-01`;
+const monthIndex = (d) => Math.max(0, Math.min(YN * 12 - 1, (+d.slice(0, 4) - Y0) * 12 + +d.slice(5, 7) - 1));
+const monthDays = (first) => C.diff(first, C.addDays(first, 31).slice(0, 8) + '01');
+/** その月に移ったときに選ぶ日：いまの月なら今日、ほかは1日 */
+const firstOf = (i) => (monthIndex(today()) === i ? today() : monthAt(i));
+
+/** 区画を n 個並べる。高さは CSS で決まっているので、中身は画面の近くにあるものだけ作る */
+function flow(n, make, fill, root) {
+  const on = new Set();
+  const secs = Array.from({ length: n }, (_, i) => make(i));
+  const index = new Map(secs.map((s, i) => [s, i]));
+  const put = (i) => { if (secs[i] && !on.has(i)) { on.add(i); secs[i].replaceChildren(...fill(i)); } };
+  const io = new IntersectionObserver((es) => es.forEach((e) => {
+    const i = index.get(e.target);
+    if (e.isIntersecting) put(i);
+    else if (on.delete(i)) e.target.replaceChildren();
+  }), { root: root || null, rootMargin: '1000px 0px' });
+  secs.forEach((s) => io.observe(s));
+  return { secs, around: (i) => [i - 1, i, i + 1].forEach(put), again: () => on.forEach((i) => secs[i].replaceChildren(...fill(i))), stop: () => io.disconnect() };
+}
+/** 1枚ずつ止まるスクロールが止まったら、何枚目かを知らせる */
+function settle(el, size, fn) {
+  let timer;
+  const check = () => {
+    if (!el.isConnected) return; // もう別の画面に移っている
+    const at = (el.classList.contains('snapx') ? el.scrollLeft : el.scrollTop) / (size() || 1);
+    if (Math.abs(at - Math.round(at)) * size() > 2) timer = setTimeout(check, 120); // まだ指で動かしている
+    else fn(Math.round(at));
+  };
+  el.addEventListener('scroll', () => { clearTimeout(timer); timer = setTimeout(check, 90); }, { passive: true });
+}
+/** 遠いところへは、近くまで飛んでから滑らかに動かす */
+function scrollNear(y, smooth) {
+  const top = Math.max(0, y);
+  if (!smooth || calm()) return scrollTo(0, top);
+  const far = innerHeight * 1.5;
+  if (Math.abs(top - scrollY) > far * 1.5) scrollTo(0, top + (scrollY > top ? far : -far));
+  scrollTo({ top, behavior: 'smooth' });
 }
 
 function yearView() {
-  const y = +sel.slice(0, 4);
   const t = today();
-  const arrow = (n, s) => h('button', { type: 'button', class: 'icon', 'aria-label': `${y + n}年へ`, onclick: () => go('year', `${y + n}${sel.slice(4)}`) }, s);
-  return [h('div', { class: 'title' }, h('h1', {}, `${y}年`), h('span', {}, arrow(-1, '‹'), arrow(1, '›'))),
-    h('div', { class: 'minis' }, Array.from({ length: 12 }, (_, i) => {
-      const first = `${y}-${pad(i + 1)}-01`;
-      const n = C.diff(first, shiftMonth(first, 1));
-      return h('button', { type: 'button', class: 'mini', onclick: () => go('month', t.startsWith(first.slice(0, 7)) ? t : first) },
-        h('b', { class: t.startsWith(first.slice(0, 7)) ? 'now' : '' }, `${i + 1}月`),
+  const f = flow(YN, (i) => h('section', { class: 'yr', 'aria-label': `${Y0 + i}年` }), (i) => {
+    const y = Y0 + i;
+    return [h('h1', { class: t.startsWith(String(y)) ? 'now' : '' }, `${y}年`), h('div', { class: 'minis' }, Array.from({ length: 12 }, (_, m) => {
+      const first = monthAt(i * 12 + m);
+      const now = t.startsWith(first.slice(0, 7));
+      return h('button', { type: 'button', class: 'mini', 'aria-label': `${y}年${m + 1}月`, onclick: (e) => go('month', firstOf(i * 12 + m), e.currentTarget) },
+        h('b', { class: now ? 'now' : '' }, `${m + 1}月`),
         h('span', { class: 'mg', 'aria-hidden': 'true' }, Array.from({ length: C.dow(first) }, () => h('i')),
-          Array.from({ length: n }, (_, k) => h('i', { class: C.addDays(first, k) === t ? 'now' : '' }, String(k + 1)))));
+          Array.from({ length: monthDays(first) }, (_, k) => h('i', { class: now && k + 1 === +t.slice(8) ? 'now' : '' }, String(k + 1)))));
     }))];
+  });
+  return { body: f.secs, refresh: f.again, leave: f.stop, enter: (smooth) => { const i = +sel.slice(0, 4) - Y0; f.around(i); if (f.secs[i]) scrollNear(f.secs[i].offsetTop - $('bar').offsetHeight, smooth); } };
 }
 
-/** 月の表の1日分：授業と勉強はまとめて、ほかは1件ずつ */
+const weekHead = () => h('div', { class: 'wds', 'aria-hidden': 'true' }, WD.map((w, i) => h('span', { class: i % 6 ? '' : 'we' }, w)));
+/** 月の表の1日分：「詳細」では授業と勉強をまとめて、ほかは1件ずつ */
 function summary(list, d) {
   const cls = list.filter((x) => x.cal === 'class');
   const st = list.filter((x) => x.kind === 'study');
@@ -240,149 +344,345 @@ function summary(list, d) {
   if (st.length) out.push({ cal: 'study', title: `勉強 ${Math.round(st.reduce((a, x) => a + x.e - x.s, 0) / 6) / 10}h`, date: d, last: d, wait: st.some((x) => x.wait), done: st.every((x) => x.ses.state === 'done') });
   return out;
 }
-function monthView() {
-  const first = monthStart(sel);
-  const next = shiftMonth(first, 1);
-  const a = C.addDays(first, -C.dow(first));
-  const weeks = Math.ceil(C.diff(a, next) / 7);
-  const all = items(a, C.addDays(a, weeks * 7 - 1));
-  const rank = { my: 0, deadline: 1, univ: 2 };
-  const grid = h('div', { class: 'grid', role: 'grid' }, WD.map((w) => h('span', { class: 'wd', role: 'columnheader' }, w)));
-  for (let w = 0; w < weeks; w++) {
-    const ws = C.addDays(a, w * 7);
-    const we = C.addDays(ws, 6);
+/** 1か月分の日付の欄。前後の月の日は出さない */
+function monthCells(first, kind) {
+  const n = monthDays(first);
+  const lead = C.dow(first);
+  const all = items(first, C.addDays(first, n - 1));
+  const t = today();
+  const rank = { my: 0, deadline: 1, univ: 2, class: 3, study: 4 };
+  const max = { detail: 5, stack: 7 }[kind];
+  const out = kind === 'list' ? [] : [h('b', { class: 'ml' + (t.startsWith(first.slice(0, 7)) ? ' now' : ''), style: { 'grid-column': String(lead + 1) } }, `${+first.slice(5, 7)}月`)];
+  for (let w = 0; w * 7 < lead + n; w++) {
+    const ws = C.addDays(first, w * 7 - lead);
+    const lo = w ? 0 : lead;
+    const hi = Math.min(6, lead + n - 1 - w * 7);
     const lanes = Array.from({ length: 7 }, () => []);
-    const put = (x) => {
-      const s = Math.max(0, C.diff(ws, x.date));
-      const e = Math.min(6, C.diff(ws, x.last));
-      let l = 0;
-      while (lanes.slice(s, e + 1).some((c) => c[l])) l++;
-      for (let i = s; i <= e; i++) lanes[i][l] = { x, head: i === s, len: e - s + 1 };
-    };
-    all.filter((x) => x.kind === 'event' && x.cal !== 'class' && x.date <= we && x.last >= ws)
-      .sort((p, q) => (q.last > q.date) - (p.last > p.date) || rank[p.cal] - rank[q.cal] || p.s - q.s).forEach(put);
-    for (let i = 0; i < 7; i++) summary(all.filter((x) => x.date === C.addDays(ws, i)), C.addDays(ws, i)).forEach(put);
-    for (let i = 0; i < 7; i++) {
+    if (max) {
+      const put = (x) => {
+        const s = Math.max(lo, C.diff(ws, x.date));
+        const e = Math.min(hi, C.diff(ws, x.last));
+        let l = 0;
+        while (lanes.slice(s, e + 1).some((c) => c[l])) l++;
+        for (let i = s; i <= e; i++) lanes[i][l] = { x, head: i === s, len: e - s + 1 };
+      };
+      all.filter((x) => (kind === 'stack' || (x.kind === 'event' && x.cal !== 'class')) && x.date <= C.addDays(ws, hi) && x.last >= C.addDays(ws, lo))
+        .sort((p, q) => (q.last > q.date) - (p.last > p.date) || rank[p.cal] - rank[q.cal] || p.s - q.s).forEach(put);
+      if (kind === 'detail') for (let i = lo; i <= hi; i++) summary(all.filter((x) => x.date === C.addDays(ws, i)), C.addDays(ws, i)).forEach(put);
+    }
+    for (let i = lo; i <= hi; i++) {
       const d = C.addDays(ws, i);
       const list = C.onDay(all, d);
-      const off = i === 0 || list.some((x) => x.ev && x.ev.holiday);
       const col = lanes[i];
-      const max = 4;
       const more = col.length > max ? col.slice(max - 1).filter(Boolean).length : 0;
-      grid.append(h('button', { type: 'button', role: 'gridcell', class: 'cell' + (d.slice(0, 7) !== sel.slice(0, 7) ? ' out' : '') + (d === sel ? ' sel' : '') + (d === today() ? ' now' : '') + (off ? ' off' : i === 6 ? ' sat' : ''),
-        'aria-label': `${md(d)} ${list.length}件`, 'aria-pressed': String(d === sel), onclick: () => (d === sel ? go('day', d) : go('month', d)) },
-        h('b', {}, String(+d.slice(8))),
-        Array.from({ length: Math.min(max, col.length) }, (_, l) => {
-          if (more && l === max - 1) return h('span', { class: 'more' }, `ほか${more}`);
-          const c = col[l];
-          if (!c) return h('span', { class: 'pill gap' });
-          if (!c.head) return h('span', { class: 'pill gap' });
-          return h('span', { class: `pill c-${c.x.cal}` + (c.x.wait ? ' wait' : '') + (c.x.done ? ' done' : ''), style: c.len > 1 ? { width: `calc(${c.len * 100}% + ${(c.len - 1)}px)` } : null }, c.x.title);
-        })));
+      const picked = kind === 'list' && d === sel;
+      out.push(h('button', { type: 'button', class: 'cell' + (picked ? ' sel' : '') + (d === t ? ' now' : '') + (i % 6 ? '' : ' we'), 'aria-label': `${md(d)} ${list.length}件`, 'aria-pressed': kind === 'list' ? String(picked) : null,
+        style: i === lo ? { 'grid-column-start': String(i + 1) } : null, onclick: (e) => (kind === 'list' && !picked ? cur.pick(d) : go('day', d, e.currentTarget)) },
+      h('b', {}, String(+d.slice(8))),
+      max ? Array.from({ length: Math.min(max, col.length) }, (_, l) => {
+        if (more && l === max - 1) return h('span', { class: 'more' }, kind === 'detail' ? `ほか${more}` : '');
+        const c = col[l];
+        if (!c || !c.head) return h('span', { class: 'pill gap' });
+        return h('span', { class: `pill c-${c.x.cal}` + (c.x.wait ? ' wait' : '') + (c.x.done ? ' done' : ''), style: c.len > 1 ? { width: `calc(${c.len * 100}% + ${c.len - 1}px)` } : null }, kind === 'detail' && c.x.title);
+      }) : h('span', { class: 'dots' }, [...new Set(list.map((x) => x.cal))].sort((p, q) => rank[p] - rank[q]).map((c) => h('i', { class: `c-${c}` })))));
     }
   }
-  swipe(grid, (n) => go('month', shiftMonth(sel, n)));
-  const list = C.onDay(all, sel);
-  const title = h('div', { class: 'title' }, h('h1', {}, `${+sel.slice(5, 7)}月`),
-    h('span', {}, h('button', { type: 'button', class: 'icon', 'aria-label': '前の月', onclick: () => go('month', shiftMonth(sel, -1)) }, '‹'),
-      h('button', { type: 'button', class: 'icon', 'aria-label': '次の月', onclick: () => go('month', shiftMonth(sel, 1)) }, '›')));
-  return [h('div', { class: 'left' }, title, grid), h('div', { class: 'agenda' }, h('h2', {}, md(sel)), list.length ? list.map((x) => row(x)) : h('p', { class: 'none' }, '予定はありません'))];
+  return out;
+}
+const monthSec = (kind) => (i) => h('section', { class: `mon ${kind}`, 'aria-label': `${monthAt(i).slice(0, 4)}年${(i % 12) + 1}月`, style: { '--w': String(Math.ceil((C.dow(monthAt(i)) + monthDays(monthAt(i))) / 7)) } });
+
+const LAB = 41; // 月の名前の行の高さ（style.css の --lab とそろえる）
+/** 月（コンパクト・スタック・詳細）：縦に続けてスクロールする */
+function monthScroll() {
+  const kind = mode.month;
+  const title = h('h1');
+  const f = flow(YN * 12, monthSec(kind), (i) => monthCells(monthAt(i), kind));
+  let tops = [];
+  let at = -1;
+  let want = sel;
+  let goal = -1; // 自動で動かしている間の行き先。途中の月では見出しを変えない
+  let queued = false;
+  let wide = innerWidth;
+  const measure = () => { tops = f.secs.map((s) => s.offsetTop); };
+  const see = () => { // 上に来ている月を、見出しと「戻る」に出す
+    queued = false;
+    const y = scrollY + $('bar').offsetHeight + 60;
+    let i = tops.findIndex((v) => v > y) - 1;
+    if (i < 0) i = tops[0] > y ? 0 : tops.length - 1;
+    if (goal >= 0 && i !== goal) return;
+    goal = -1;
+    if (i === at) return;
+    at = i;
+    sel = monthIndex(want) === i ? want : firstOf(i);
+    title.textContent = `${(i % 12) + 1}月`;
+    renderBar();
+  };
+  const onScroll = () => { if (!queued) { queued = true; requestAnimationFrame(see); } };
+  const enter = (smooth) => {
+    want = sel;
+    const i = monthIndex(sel);
+    measure();
+    f.around(i);
+    scrollNear(tops[i] + LAB - $('bar').offsetHeight, smooth); // 月の名前は上の見出しにあるので、1週目から見せる
+    title.textContent = `${(i % 12) + 1}月`;
+    renderBar();
+    at = -1;
+    goal = i;
+    see();
+  };
+  const free = () => { goal = -1; };
+  const onResize = () => { if (innerWidth !== wide) { wide = innerWidth; enter(); } };
+  addEventListener('scroll', onScroll, { passive: true });
+  addEventListener('resize', onResize);
+  addEventListener('touchstart', free, { passive: true });
+  addEventListener('wheel', free, { passive: true });
+  title.textContent = `${+sel.slice(5, 7)}月`;
+  return { head: [title, weekHead()], body: f.secs, enter, refresh: f.again, leave: () => { f.stop(); removeEventListener('scroll', onScroll); removeEventListener('resize', onResize); removeEventListener('touchstart', free); removeEventListener('wheel', free); } };
+}
+/** 月（リスト）：上の表を1か月ずつ送り、下に選んだ日の予定を出す */
+function monthList() {
+  const title = h('h1');
+  const box = h('div', { class: 'snapy' });
+  const agenda = h('div', { class: 'agenda' });
+  const f = flow(YN * 12, monthSec('list'), (i) => monthCells(monthAt(i), 'list'), box);
+  box.append(...f.secs);
+  const refresh = () => {
+    const list = C.onDay(items(sel, sel), sel);
+    title.textContent = `${+sel.slice(5, 7)}月`;
+    agenda.replaceChildren(h('h2', { class: sel === today() ? 'now' : '' }, md(sel)), ...(list.length ? list.map(row) : [h('p', { class: 'none' }, '予定はありません')]));
+    f.again();
+    renderBar();
+  };
+  const pick = (d) => { sel = d; refresh(); scrollTo(0, 0); };
+  const step = () => box.scrollHeight / f.secs.length; // clientHeight は端数が落ち、月の数だけずれる
+  settle(box, step, (i) => { if (i !== monthIndex(sel)) pick(firstOf(i)); });
+  return { head: [title, weekHead(), box], body: [agenda], refresh, pick, leave: f.stop, enter: (smooth) => {
+    const i = monthIndex(sel);
+    f.around(i);
+    refresh();
+    box.scrollTo({ top: i * step(), behavior: smooth && !calm() && Math.abs(box.scrollTop / step() - i) < 3 ? 'smooth' : 'auto' });
+    scrollTo(0, 0);
+  } };
 }
 function row(x) {
   const st = x.kind === 'study';
   const sub = [x.ev && x.ev.loc, x.wait ? '組み直し待ち' : '', st && x.ses.state ? STATE[x.ses.state] : '', x.prov ? '仮' : ''].filter(Boolean).join('・');
   return h('button', { type: 'button', class: `row c-${x.cal}` + (x.wait ? ' wait' : ''), onclick: () => (st ? studySheet(x.ses) : eventSheet(x)) },
-    h('span', { class: 't' }, x.allDay ? '終日' : [h('b', {}, tm(x.s)), h('br'), tm(x.e)]), h('i'), h('span', { class: 'n' }, x.title, sub && h('small', {}, sub)),
-    st && x.ses.state === 'done' ? h('span', { class: 'ok', 'aria-hidden': 'true' }, '✓') : null);
+    h('i'), h('span', { class: 'n' }, h('b', {}, (st && x.ses.state === 'done' ? '✓ ' : '') + x.title), sub && h('small', {}, sub)),
+    h('span', { class: 't' }, x.allDay ? '終日' : [h('b', {}, tm(x.s)), h('br'), x.e === 1440 ? '24:00' : tm(x.e)]));
 }
 
 const PX = 52; // 1時間の高さ
-function dayView() {
-  const ws = C.addDays(sel, -C.dow(sel));
-  const strip = h('div', { class: 'strip' }, Array.from({ length: 7 }, (_, i) => {
-    const d = C.addDays(ws, i);
-    return h('button', { type: 'button', class: (d === sel ? 'sel' : '') + (d === today() ? ' now' : '') + (i === 0 ? ' off' : ''), 'aria-label': md(d), 'aria-pressed': String(d === sel), onclick: () => go('day', d) },
-      h('small', {}, WD[i]), h('b', {}, String(+d.slice(8))));
-  }));
-  swipe(strip, (n) => go('day', C.addDays(sel, n * 7)));
-  const list = C.onDay(items(sel, sel), sel);
-  const line = h('div', { class: 'line', style: { height: `${24 * PX}px` } },
-    Array.from({ length: 24 }, (_, i) => h('div', { class: 'hr', style: { top: `${i * PX}px` } }, h('span', {}, i ? `${i}:00` : ''))));
-  line.addEventListener('click', (e) => {
-    if (e.target.closest('.ev')) return;
-    const hour = Math.max(0, Math.min(23, Math.floor((e.clientY - line.getBoundingClientRect().top) / PX)));
-    editor({ date: sel, start: `${pad(hour)}:00`, end: hour === 23 ? '23:59' : `${pad(hour + 1)}:00` });
-  });
-  const box = h('div', { class: 'evs' });
-  C.columns(list.filter((x) => !x.allDay && !(x.s === 0 && x.e === 1440))).forEach(({ x, col, cols }) => {
+/** 日（1日・複数日）：横に送ると前後の日へ。空いているところの長押しで追加、予定の長押しで時刻を動かす */
+function dayPages() {
+  const n = mode.day === 'two' ? 2 : 1;
+  const who = new WeakMap();
+  const strip = h('div', { class: 'snapx strip' });
+  const label = h('div', { class: 'dlabel' });
+  const alls = h('div', { class: 'alls', style: { '--n': String(n) } });
+  const hourCol = h('div', { class: 'hours', 'aria-hidden': 'true' });
+  const pager = h('div', { class: 'snapx pager', style: { height: `${24 * PX}px`, '--n': String(n) } });
+  let drag = null;
+  let dirty = false;
+  const width = () => pager.scrollWidth / (3 * n);
+  const centre = () => { pager.scrollLeft = n * width(); strip.scrollLeft = strip.clientWidth; };
+  const block = (x) => {
     const st = x.kind === 'study';
-    box.append(h('button', { type: 'button', class: `ev c-${x.cal}` + (x.wait ? ' wait' : '') + (x.prov ? ' prov' : ''), onclick: () => (st ? studySheet(x.ses) : eventSheet(x)),
-      style: { top: `${x.s / 60 * PX + 1}px`, height: `${Math.max(20, (x.e - x.s) / 60 * PX - 2)}px`, left: `${col / cols * 100}%`, width: `calc(${100 / cols}% - 2px)` } },
-    h('b', {}, (st && x.ses.state === 'done' ? '✓ ' : '') + x.title), h('small', {}, [time(x), x.ev && x.ev.loc, x.wait && '組み直し待ち'].filter(Boolean).join('　'))));
-  });
-  line.append(box);
-  if (sel === today()) line.append(h('div', { class: 'nowline', id: 'nowline', style: { top: `${nowMin() / 60 * PX}px` } }, h('span', {}, tm(nowMin()))));
-  swipe(line, (n) => go('day', C.addDays(sel, n)));
-  const allDay = list.filter((x) => x.allDay || (x.s === 0 && x.e === 1440));
-  return [h('div', { class: 'stick' }, strip, h('h2', {}, ymd(sel)), allDay.length ? h('div', { class: 'alls' }, allDay.map((x) => h('button', { type: 'button', class: `all c-${x.cal}`, onclick: () => eventSheet(x) }, x.title))) : null), line];
-}
-function toNow() {
-  const line = document.querySelector('.line');
-  if (!line) return;
-  const list = C.onDay(items(sel, sel), sel).filter((x) => !x.allDay);
-  const m = sel === today() ? nowMin() - 60 : Math.min(...list.map((x) => x.s), 540) - 30;
-  const head = document.querySelector('.stick').getBoundingClientRect().height + document.querySelector('.bar').offsetHeight;
-  scrollTo(0, line.getBoundingClientRect().top + scrollY + Math.max(0, m) / 60 * PX - head);
-}
-
-function listView() {
-  const out = h('div', { class: 'agenda' });
-  const fillList = () => {
-    out.replaceChildren();
-    const q = query.trim().toLowerCase();
-    const from = q ? C.addDays(today(), -365) : today();
-    const to = C.addDays(today(), q ? 1300 : listDays);
-    let all = items(from, to);
-    if (q) all = all.filter((x) => `${x.title} ${x.ev ? `${x.ev.loc || ''} ${x.ev.memo || ''}` : ''}`.toLowerCase().includes(q)).slice(0, 200);
-    let last = '';
-    const seen = new Set();
-    for (const x of all) {
-      const d = x.date < from ? from : x.date;
-      if (seen.has(x.id + x.date)) continue;
-      seen.add(x.id + x.date);
-      if (d !== last) out.append(h('h2', { class: d === today() ? 'now' : '' }, (d === today() ? '今日　' : '') + ymd(d)));
-      last = d;
-      out.append(row(x));
-    }
-    if (!all.length) out.append(h('p', { class: 'none' }, q ? '見つかりませんでした' : '予定はありません'));
-    if (!q) out.append(h('button', { type: 'button', class: 'txt wide', onclick: () => { listDays += 60; fillList(); } }, 'もっと先を見る'));
+    const el = h('button', { type: 'button', class: `ev c-${x.cal}` + (x.wait ? ' wait' : '') + (x.prov ? ' prov' : ''), onclick: () => (st ? studySheet(x.ses) : eventSheet(x)) },
+      h('b', {}, (st && x.ses.state === 'done' ? '✓ ' : '') + x.title), h('small', {}, [time(x), x.ev && x.ev.loc, x.wait && '組み直し待ち'].filter(Boolean).join('　')));
+    who.set(el, x);
+    return el;
   };
-  const s = h('input', { type: 'search', placeholder: '検索', 'aria-label': '予定を検索', value: query, oninput: (e) => { query = e.target.value; fillList(); } });
-  fillList();
-  return [h('div', { class: 'search' }, s), out];
+  const place = (el, s, e) => { el.style.top = `${s / 60 * PX + 1}px`; el.style.height = `${Math.max(20, (e - s) / 60 * PX - 2)}px`; };
+  const full = (x) => x.allDay || (x.s === 0 && x.e === 1440);
+  const moving = () => pager.isConnected && Math.abs(pager.scrollLeft - n * width()) > 2;
+  const paint = (force) => {
+    if (drag || (!force && moving())) { dirty = true; return; } // 動かしている間は、止まってから
+    dirty = false;
+    const t = today();
+    const days = Array.from({ length: 3 * n }, (_, i) => C.addDays(sel, i - n));
+    const all = items(days[0], days[3 * n - 1]);
+    const shown = days.slice(n, 2 * n);
+    pager.replaceChildren(...days.map((d) => {
+      const box = h('div', { class: 'evs' });
+      C.columns(C.onDay(all, d).filter((x) => !full(x))).forEach(({ x, col, cols }) => {
+        const el = block(x);
+        place(el, x.s, x.e);
+        el.style.left = `${col / cols * 100}%`;
+        el.style.width = `calc(${100 / cols}% - 2px)`;
+        box.append(el);
+      });
+      return h('div', { class: 'page', 'data-d': d, inert: !shown.includes(d) }, box, d === t && h('div', { class: 'nowline' }));
+    }));
+    const ws = C.addDays(sel, -C.dow(sel));
+    strip.replaceChildren(...[-7, 0, 7].map((o) => h('div', { inert: o !== 0 }, Array.from({ length: 7 }, (_, i) => {
+      const d = C.addDays(ws, o + i);
+      return h('button', { type: 'button', class: (shown.includes(d) ? 'sel' : '') + (d === t ? ' now' : '') + (i % 6 ? '' : ' we'), 'aria-label': md(d), 'aria-pressed': String(shown.includes(d)), onclick: () => jump(d) }, h('b', {}, String(+d.slice(8))));
+    }))));
+    label.replaceChildren(...(n === 1 ? [h('h2', {}, `${sel.slice(0, 4)}年${+sel.slice(5, 7)}月${+sel.slice(8)}日 ${WD[C.dow(sel)]}曜日`)] : shown.map((d) => h('h2', { class: d === t ? 'now' : '' }, `${+d.slice(8)}日(${WD[C.dow(d)]})`))));
+    label.className = 'dlabel' + (n > 1 ? ' two' : '');
+    const tops = shown.map((d) => C.onDay(all, d).filter(full));
+    alls.hidden = !tops.some((l) => l.length);
+    alls.replaceChildren(h('small', {}, '終日'), ...tops.map((l) => h('div', {}, l.map((x) => h('button', { type: 'button', class: `all c-${x.cal}`, onclick: () => eventSheet(x) }, x.title)))));
+    tickHours(shown.includes(t));
+    renderBar();
+    centre();
+  };
+  const tickHours = (now) => {
+    const m = nowMin();
+    hourCol.replaceChildren(...Array.from({ length: 23 }, (_, i) => h('span', { style: { top: `${(i + 1) * PX}px` } }, now && Math.abs(m - (i + 1) * 60) < 13 ? '' : `${i + 1}:00`)), ...(now ? [h('b', { style: { top: `${m / 60 * PX}px` } }, tm(m))] : []));
+    pager.querySelectorAll('.nowline').forEach((l) => { l.style.top = `${m / 60 * PX}px`; });
+  };
+  const jump = (d) => {
+    const dir = Math.sign(C.diff(sel, d));
+    if (!dir) return;
+    sel = d;
+    paint(true);
+    if (!calm()) pager.animate([{ transform: `translateX(${dir * 36}px)`, opacity: 0.2 }, { transform: 'none', opacity: 1 }], { duration: 200, easing: 'ease-out' });
+  };
+  settle(pager, width, (k) => { if (k !== n || dirty) { sel = C.addDays(sel, k - n); paint(true); } });
+  settle(strip, () => strip.clientWidth, (k) => { if (k !== 1) jump(C.addDays(sel, (k - 1) * 7)); });
+
+  // 長押し
+  let skipClick = false;
+  pager.addEventListener('touchmove', (e) => { if (drag) e.preventDefault(); }, { passive: false });
+  pager.addEventListener('contextmenu', (e) => e.preventDefault());
+  pager.addEventListener('click', (e) => { if (skipClick) { e.stopPropagation(); e.preventDefault(); skipClick = false; } }, true);
+  pager.addEventListener('pointerdown', (e) => {
+    const page = e.target.closest('.page');
+    if (e.button || drag || !page) return;
+    skipClick = false;
+    const d = page.dataset.d;
+    const hit = e.target.closest('.ev');
+    const x = hit && who.get(hit);
+    if (hit && !(x.kind === 'event' && !x.ev.holiday && x.date === d && x.last === d)) return; // 勉強の時間は Claude が決める
+    const y0 = e.clientY;
+    const at = (y0 - page.getBoundingClientRect().top) / PX * 60;
+    const snap = (m, len) => Math.max(0, Math.min(1440 - len, Math.round(m / 15) * 15));
+    const len = hit ? x.e - x.s : 60;
+    const from = hit ? x.s : snap(at - 30, 60);
+    const start = () => {
+      const el = hit || h('div', { class: 'ev c-my' }, h('b', {}, '新規の予定'), h('small'));
+      if (!hit) { el.style.width = '100%'; place(el, from, from + len); page.querySelector('.evs').append(el); }
+      el.classList.add('lift');
+      drag = { el, s: from };
+      show();
+    };
+    const show = () => { place(drag.el, drag.s, drag.s + len); drag.el.querySelector('small').textContent = `${tm(drag.s)}〜${drag.s + len === 1440 ? '24:00' : tm(drag.s + len)}`; };
+    const timer = setTimeout(start, 450);
+    const off = () => { clearTimeout(timer); removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', stop); };
+    const move = (m) => {
+      if (!drag) { if (Math.hypot(m.clientX - e.clientX, m.clientY - y0) > 8) off(); return; }
+      drag.s = snap(from + (m.clientY - y0) / PX * 60, len);
+      show();
+    };
+    const stop = () => { off(); if (drag) { drag = null; paint(true); } };
+    const up = async () => {
+      const got = drag;
+      if (!got) return off();
+      skipClick = true;
+      setTimeout(() => { skipClick = false; }, 300);
+      const to = { start: C.hhmm(got.s), end: got.s + len === 1440 ? '23:59' : C.hhmm(got.s + len) };
+      stop();
+      if (!hit) return editor({ date: d, ...to });
+      if (got.s === x.s) return undefined;
+      if (await commit(x.ev, d, { ...x.ev, date: d, ...to })) toast('時刻を変えました');
+      return undefined;
+    };
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', up);
+    addEventListener('pointercancel', stop);
+  });
+
+  return { head: [weekHead(), strip, label, alls], body: [h('div', { class: 'daybox' }, hourCol, pager)], refresh: () => paint(), tick: () => tickHours(Array.from({ length: n }, (_, i) => C.addDays(sel, i)).includes(today())), enter: (smooth) => {
+    paint(true);
+    const list = C.onDay(items(sel, sel), sel).filter((x) => !full(x));
+    const m = sel === today() ? nowMin() - 90 : Math.min(...list.map((x) => x.s), 540) - 30;
+    scrollTo({ top: Math.max(0, m) / 60 * PX, behavior: smooth && !calm() ? 'smooth' : 'auto' });
+  } };
 }
 
-function swipe(el, fn) {
-  let x0 = null;
-  let y0;
-  el.addEventListener('touchstart', (e) => { x0 = e.touches.length === 1 ? e.touches[0].clientX : null; y0 = e.touches[0].clientY; }, { passive: true });
-  el.addEventListener('touchend', (e) => {
-    if (x0 == null) return;
-    const dx = e.changedTouches[0].clientX - x0;
-    const dy = e.changedTouches[0].clientY - y0;
-    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.8) fn(dx < 0 ? 1 : -1);
-  }, { passive: true });
+/** 日付の見出しを付けて並べる */
+function listRows(all, from) {
+  let last = '';
+  return all.flatMap((x) => {
+    const d = x.date < from ? from : x.date;
+    const head = d === last ? [] : [h('h2', { class: d === today() ? 'now' : '' }, (d === today() ? '今日　' : '') + ymd(d))];
+    last = d;
+    return [...head, row(x)];
+  });
+}
+/** 日（リスト）：選んだ日から先を、下へ続けて出す */
+function dayList() {
+  const STEP = 45;
+  const out = h('div', { class: 'agenda' });
+  const end = h('p', { class: 'none' });
+  let from = sel;
+  let n = 0;
+  const chunk = (k) => {
+    const a = C.addDays(from, k * STEP);
+    return listRows(items(a, C.addDays(a, STEP - 1)).filter((x) => !k || x.date >= a), a);
+  };
+  const grow = () => {
+    if (n * STEP > 2200) { end.textContent = 'この先の予定はありません'; return; }
+    out.append(...chunk(n++));
+    if (end.isConnected && end.getBoundingClientRect().top < innerHeight + 600) requestAnimationFrame(grow);
+  };
+  const io = new IntersectionObserver((es) => { if (es[0].isIntersecting) grow(); }, { rootMargin: '600px 0px' });
+  const refresh = () => out.replaceChildren(...Array.from({ length: n }, (_, k) => chunk(k)).flat());
+  const before = h('button', { type: 'button', class: 'txt wide', onclick: () => { const y = document.documentElement.scrollHeight - scrollY; from = C.addDays(from, -STEP); n++; refresh(); scrollTo(0, document.documentElement.scrollHeight - y); } }, 'これより前を見る');
+  io.observe(end);
+  return { head: [h('h1', {}, 'リスト')], body: [before, out, end], refresh, leave: () => io.disconnect(), enter: () => { from = sel; n = 0; end.textContent = ''; out.replaceChildren(); grow(); scrollTo(0, before.offsetHeight); } };
+}
+function findView() {
+  const out = h('div', { class: 'agenda' });
+  const refresh = () => {
+    const q = query.trim().toLowerCase();
+    const from = C.addDays(today(), -365);
+    const seen = new Set();
+    const all = !q ? [] : items(from, C.addDays(today(), 1300)).filter((x) => {
+      const key = `${x.id} ${x.date}`;
+      if (seen.has(key) || !`${x.title} ${x.ev ? `${x.ev.loc || ''} ${x.ev.memo || ''}` : ''}`.toLowerCase().includes(q)) return false;
+      seen.add(key);
+      return true;
+    });
+    const near = all.filter((x) => x.last >= today()).concat(all.filter((x) => x.last < today()).reverse()).slice(0, 200); // 近い予定から
+    out.replaceChildren(...(near.length ? listRows(near, from) : [h('p', { class: 'none' }, q ? '見つかりませんでした' : 'タイトル、場所、メモから探します')]));
+  };
+  const s = h('input', { type: 'search', placeholder: '検索', 'aria-label': '予定を検索', value: query, oninput: (e) => { query = e.target.value; refresh(); } });
+  return { head: [h('div', { class: 'search' }, s)], body: [out], refresh, enter: () => { refresh(); scrollTo(0, 0); s.focus(); } };
 }
 
 // ---------------------------------------------------------------- 下から出る紙
 const sheet = $('sheet');
 function open(title, left, right, ...body) {
-  sheet.replaceChildren(h('div', { class: 'top' }, left || h('button', { type: 'button', class: 'txt', onclick: close }, '閉じる'), h('h2', { id: 'sheetTitle' }, title), right || h('span')), h('div', { class: 'body' }, body));
+  sheet.replaceChildren(h('div', { class: 'top' }, left || circle('x', '閉じる', close), h('h2', { id: 'sheetTitle' }, title), right || h('span')), h('div', { class: 'body' }, body));
   if (!sheet.open) sheet.showModal();
   sheet.querySelector('.body').scrollTop = 0;
 }
 function close() { sheet.close(); }
-sheet.addEventListener('click', (e) => { if (e.target === sheet && !sheet.querySelector('form')) close(); });
+const circle = (name, label, fn, cls) => h('button', { type: 'button', class: `round ${cls || ''}`, 'aria-label': label, onclick: fn }, svg(name));
+/** 入力の途中なら、確かめてから閉じる */
+async function leave() {
+  const form = sheet.querySelector('form');
+  if (form && form.dataset.dirty && !(await choose('入力した内容を破棄しますか？', [['yes', '破棄する', true]]))) return;
+  close();
+}
+sheet.addEventListener('input', (e) => { if (e.target.form) e.target.form.dataset.dirty = '1'; });
+sheet.addEventListener('cancel', (e) => { if (e.target === sheet) { e.preventDefault(); leave(); } });
+sheet.addEventListener('click', (e) => { if (e.target === sheet) leave(); });
+sheet.addEventListener('pointerdown', (e) => { // 上の帯を下へ引くと閉じる
+  if (!e.target.closest('.top') || e.target.closest('button')) return;
+  let dy = 0;
+  const move = (m) => { dy = Math.max(0, m.clientY - e.clientY); sheet.style.transform = `translateY(${dy}px)`; };
+  const end = (m) => {
+    removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+    sheet.style.transform = '';
+    if (m.type === 'pointerup' && dy > 110) leave();
+    else if (dy && !calm()) sheet.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 180, easing: 'ease-out' });
+  };
+  addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+});
 /** 選択肢を出して、選んだものを返す（やめたら null） */
 function choose(title, choices) {
   const d = $('ask');
@@ -430,6 +730,24 @@ async function remove(ev, d) {
   else add({ type: 'edit', del: [ev.id] });
   close();
   toast('削除しました');
+}
+
+/** 直した予定 v を保存する。繰り返しなら、どの回を直すかを聞く。やめたら false */
+async function commit(ev, date, v) {
+  const id = `e${stamp()}${rand(4)}`;
+  const s = ev.rep ? await scope(ev, date, '変更し') : 'all';
+  if (!s) return false;
+  if (s === 'one') {
+    const one = { ...v, id };
+    delete one.rep; delete one.ex; delete one.add;
+    add({ type: 'edit', put: [{ ...ev, ex: [...(ev.ex || []), date], add: (ev.add || []).filter((q) => q !== date) }, one] });
+  } else if (s === 'next' && !isFirst(ev, date)) {
+    add({ type: 'edit', put: [cut(ev, date), { ...v, id, ex: (ev.ex || []).filter((q) => q >= date), add: (ev.add || []).filter((q) => q >= date) }] });
+  } else {
+    const first = C.addDays(ev.date, C.diff(date, v.date));
+    add({ type: 'edit', put: [{ ...v, date: first, ...(v.endDate ? { endDate: C.addDays(first, C.diff(v.date, v.endDate)) } : {}) }] });
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------- 予定の追加と編集
@@ -538,28 +856,13 @@ function editor(ev, d) {
     const v = read();
     const p = problem(v);
     if (p) return toast(p, true);
-    const id = `e${stamp()}${rand(4)}`;
-    if (isNew) add({ type: 'edit', put: [{ ...v, id }] });
-    else {
-      const s = ev.rep ? await scope(ev, date, '変更し') : 'all';
-      if (!s) return;
-      if (s === 'one') {
-        const one = { ...v, id };
-        delete one.rep; delete one.ex; delete one.add;
-        add({ type: 'edit', put: [{ ...ev, ex: [...(ev.ex || []), date], add: (ev.add || []).filter((q) => q !== date) }, one] });
-      } else if (s === 'next' && !isFirst(ev, date)) {
-        add({ type: 'edit', put: [cut(ev, date), { ...v, id, ex: (ev.ex || []).filter((q) => q >= date), add: (ev.add || []).filter((q) => q >= date) }] });
-      } else {
-        const first = C.addDays(ev.date, C.diff(date, v.date));
-        add({ type: 'edit', put: [{ ...v, date: first, ...(v.endDate ? { endDate: C.addDays(first, C.diff(v.date, v.endDate)) } : {}) }] });
-      }
-    }
-    if (v.date) sel = v.date;
+    if (isNew) add({ type: 'edit', put: [{ ...v, id: `e${stamp()}${rand(4)}` }] });
+    else if (!(await commit(ev, date, v))) return;
     close();
-    render();
+    reveal(v.date);
     toast('保存しました');
   }
-  open(isNew ? '新規の予定' : '予定を編集', btn('キャンセル', close, 'txt'), btn(isNew ? '追加' : '完了', save, 'txt strong'), form);
+  open(isNew ? '新規の予定' : '予定を編集', circle('x', 'キャンセル', leave), circle('check', isNew ? '追加' : '完了', save, 'go'), form);
   update();
   if (isNew && !base0.title) f.title.focus();
 }
@@ -654,23 +957,26 @@ function setSheet() {
 }
 
 // ---------------------------------------------------------------- 始まり
-document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
-$('back').addEventListener('click', () => go(view === 'day' ? 'month' : 'year'));
-$('add').addEventListener('click', () => editor({ date: sel }));
-$('today').addEventListener('click', () => go(view === 'year' ? 'month' : view, today()));
-$('openNote').addEventListener('click', () => noteSheet(sel <= today() ? sel : today()));
+let before = 'month'; // 検索を閉じたときに戻る画面
+$('back').addEventListener('click', () => go(view === 'find' ? before : view === 'day' ? 'month' : 'year'));
+$('mode').addEventListener('click', openMenu);
+$('find').addEventListener('click', () => { before = view; go('find'); });
+$('add').addEventListener('click', () => editor({ date: view === 'year' ? today() : sel }));
+$('today').addEventListener('click', () => go(view === 'find' ? before : view, today()));
+$('openNote').addEventListener('click', () => noteSheet(view === 'day' && sel <= today() ? sel : today()));
 $('openInbox').addEventListener('click', inboxSheet);
 $('openSet').addEventListener('click', setSheet);
 let shown = today();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
-  if (shown !== today()) { if (sel === shown) sel = today(); shown = today(); render(); }
+  if (shown !== today()) { const move = sel === shown; if (move) sel = today(); shown = today(); render(move); }
   sync();
 });
 addEventListener('online', sync);
-setInterval(() => { const n = $('nowline'); if (n) { n.style.top = `${nowMin() / 60 * PX}px`; n.firstChild.textContent = tm(nowMin()); } }, 30000);
+setInterval(() => { if (cur.tick) cur.tick(); }, 30000);
 if ('serviceWorker' in navigator && !LOCAL) navigator.serviceWorker.register('sw.js').catch(() => { /* 無くても使える */ });
 
+history.scrollRestoration = 'manual'; // 開いたときの位置は、こちらで決める
 conn = initConn();
 remake();
 if (!conn) showSetup('');
