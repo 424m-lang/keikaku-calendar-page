@@ -303,11 +303,106 @@ function settle(el, size, fn) {
   let timer;
   const check = () => {
     if (!el.isConnected) return; // もう別の画面に移っている
-    const at = (el.classList.contains('snapx') ? el.scrollLeft : el.scrollTop) / (size() || 1);
+    const at = el.scrollTop / (size() || 1);
     if (Math.abs(at - Math.round(at)) * size() > 2) timer = setTimeout(check, 120); // まだ指で動かしている
     else fn(Math.round(at));
   };
   el.addEventListener('scroll', () => { clearTimeout(timer); timer = setTimeout(check, 90); }, { passive: true });
+}
+/** 横に1枚ずつ送る欄。1回のスワイプで進むのは1枚だけで、動いている途中でも次を送れる。
+ * make(k) が k 枚目を作る。turn は半分を過ぎて見える枚が変わったとき、aim は指を離して行き先が決まったときに呼ぶ。
+ * zone は指を受け取る範囲（なければ el） */
+function slider(el, n, make, { turn, aim, held, zone = el }) {
+  const track = h('div', { class: 'track' });
+  const pages = new Map();
+  let pos = 0; // 左端に見えている枚（小数は途中）
+  let goal = 0; // 止まる枚
+  let seen = 0;
+  let raf = 0;
+  let finger = false;
+  let late = false;
+  let mute = false;
+  el.classList.add('slide');
+  zone.classList.add('swipe');
+  el.style.setProperty('--n', String(n));
+  el.append(track);
+  const build = (k) => { const p = make(k); p.style.left = `${k * 100 / n}%`; return p; };
+  const rest = () => pages.forEach((p, k) => { p.inert = k < goal || k >= goal + n; });
+  const show = (v) => {
+    pos = v;
+    track.style.transform = `translate3d(${-v * 100 / n}%, 0, 0)`;
+    const c = Math.round(v);
+    for (let k = c - 2; k < c + n + 2; k++) if (!pages.has(k)) { const p = build(k); p.inert = true; pages.set(k, p); track.append(p); }
+    pages.forEach((p, k) => { if (k < c - 3 || k > c + n + 2) { p.remove(); pages.delete(k); } });
+    if (c !== seen) { seen = c; if (turn) turn(c); }
+  };
+  const to = (k, smooth) => {
+    cancelAnimationFrame(raf);
+    goal = k;
+    if (!smooth || calm()) { show(k); rest(); return; }
+    const a = pos;
+    const t0 = performance.now();
+    const step = (t) => {
+      const u = Math.min(1, Math.max(0, (t - t0) / 320));
+      show(u < 1 ? a + (k - a) * (1 - (1 - u) ** 3) : k);
+      if (u < 1) raf = requestAnimationFrame(step); else rest();
+    };
+    raf = requestAnimationFrame(step);
+  };
+  const redo = () => { // 中身だけ作り直す。指で動かしている間は、離すまで待つ
+    late = finger;
+    if (finger) return;
+    pages.forEach((p, k) => { const q = build(k); q.inert = p.inert; p.replaceWith(q); pages.set(k, q); });
+  };
+  const send = (k) => { const was = goal; to(k, true); if (k !== was && aim) aim(k, was); };
+  zone.addEventListener('touchmove', (e) => { if (finger && e.cancelable) e.preventDefault(); }, { passive: false }); // 横に動かし始めたら、たてには送らない
+  zone.addEventListener('click', (e) => { if (mute) { e.stopPropagation(); e.preventDefault(); } }, true);
+  zone.addEventListener('pointerdown', (e) => {
+    if (e.button || !e.isPrimary) return;
+    const at = goal; // 前のスワイプがまだ動いていても、その行き先から数える
+    let grab = null;
+    let marks = [{ t: e.timeStamp, x: e.clientX }];
+    const move = (m) => {
+      if (m.pointerId !== e.pointerId || (held && held())) return;
+      if (!grab) {
+        const dx = Math.abs(m.clientX - e.clientX);
+        if (dx < 6 || dx < Math.abs(m.clientY - e.clientY)) return;
+        cancelAnimationFrame(raf);
+        grab = { x: m.clientX, pos };
+        finger = true;
+        try { zone.setPointerCapture(e.pointerId); } catch (err) { /* もう離れている */ }
+      }
+      marks = marks.filter((q) => m.timeStamp - q.t < 90).concat({ t: m.timeStamp, x: m.clientX });
+      show(Math.max(Math.min(at - 1, grab.pos), Math.min(Math.max(at + 1, grab.pos), grab.pos - (m.clientX - grab.x) / (el.clientWidth / n))));
+    };
+    const end = (m) => {
+      if (m.pointerId !== e.pointerId) return;
+      removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+      if (!grab) return;
+      finger = false;
+      mute = true;
+      setTimeout(() => { mute = false; }, 80);
+      const near = marks.filter((q) => m.timeStamp - q.t < 90);
+      const speed = near.length && m.timeStamp > near[0].t ? (near[0].x - m.clientX) / (m.timeStamp - near[0].t) : 0;
+      const far = (e.clientX - m.clientX) / (el.clientWidth / n);
+      const dir = Math.abs(speed) > 0.25 ? Math.sign(speed) : Math.abs(far) >= 0.5 ? Math.sign(far) : 0;
+      send(m.type === 'pointerup' && dir === Math.sign(far) ? at + dir : at);
+      if (late) redo();
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+  });
+  let sum = 0;
+  let quiet;
+  zone.addEventListener('wheel', (e) => { // パソコンの横スクロールでも、1回で1枚
+    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    clearTimeout(quiet);
+    quiet = setTimeout(() => { sum = 0; }, 160);
+    if (sum === null) return;
+    sum += e.deltaX;
+    if (Math.abs(sum) > 40) { send(goal + Math.sign(sum)); sum = null; }
+  }, { passive: false });
+  return { to, redo, goal: () => goal, stop: () => cancelAnimationFrame(raf) };
 }
 /** 遠いところへは、近くまで飛んでから滑らかに動かす */
 function scrollNear(y, smooth) {
@@ -473,19 +568,21 @@ function row(x) {
 }
 
 const PX = 52; // 1時間の高さ
-/** 日（1日・複数日）：横に送ると前後の日へ。空いているところの長押しで追加、予定の長押しで時刻を動かす */
+/** 日（1日・複数日）：横に1回送ると1日進む。止まるのを待たずに次を送れて、上の日付は送っている間も一緒に動く。
+ * 空いているところの長押しで追加、予定の長押しで時刻を動かす */
 function dayPages() {
   const n = mode.day === 'two' ? 2 : 1;
   const who = new WeakMap();
-  const strip = h('div', { class: 'snapx strip' });
+  const strip = h('div', { class: 'strip' });
   const label = h('div', { class: 'dlabel' });
   const alls = h('div', { class: 'alls', style: { '--n': String(n) } });
   const hourCol = h('div', { class: 'hours', 'aria-hidden': 'true' });
-  const pager = h('div', { class: 'snapx pager', style: { height: `${24 * PX}px`, '--n': String(n) } });
+  const pager = h('div', { class: 'pager', style: { height: `${24 * PX}px` } });
   let drag = null;
-  let dirty = false;
-  const width = () => pager.scrollWidth / (3 * n);
-  const centre = () => { pager.scrollLeft = n * width(); strip.scrollLeft = strip.clientWidth; };
+  const base = sel; // 0枚目の日
+  const week0 = C.addDays(base, -C.dow(base));
+  const weekOf = (d) => Math.floor(C.diff(week0, d) / 7);
+  const shown = () => Array.from({ length: n }, (_, i) => C.addDays(sel, i));
   const block = (x) => {
     const st = x.kind === 'study';
     const el = h('button', { type: 'button', class: `ev c-${x.cal}` + (x.wait ? ' wait' : '') + (x.prov ? ' prov' : ''), onclick: () => (st ? studySheet(x.ses) : eventSheet(x)) },
@@ -495,38 +592,37 @@ function dayPages() {
   };
   const place = (el, s, e) => { el.style.top = `${s / 60 * PX + 1}px`; el.style.height = `${Math.max(20, (e - s) / 60 * PX - 2)}px`; };
   const full = (x) => x.allDay || (x.s === 0 && x.e === 1440);
-  const moving = () => pager.isConnected && Math.abs(pager.scrollLeft - n * width()) > 2;
-  const paint = (force) => {
-    if (drag || (!force && moving())) { dirty = true; return; } // 動かしている間は、止まってから
-    dirty = false;
+  const page = (k) => {
+    const d = C.addDays(base, k);
+    const box = h('div', { class: 'evs' });
+    C.columns(C.onDay(items(d, d), d).filter((x) => !full(x))).forEach(({ x, col, cols }) => {
+      const el = block(x);
+      place(el, x.s, x.e);
+      el.style.left = `${col / cols * 100}%`;
+      el.style.width = `calc(${100 / cols}% - 2px)`;
+      box.append(el);
+    });
+    return h('div', { class: 'page', 'data-d': d }, box, d === today() && h('div', { class: 'nowline', style: { top: `${nowMin() / 60 * PX}px` } }));
+  };
+  const weekRow = (k) => h('div', {}, Array.from({ length: 7 }, (_, i) => {
+    const d = C.addDays(week0, k * 7 + i);
+    const on = shown().includes(d);
+    return h('button', { type: 'button', class: (on ? 'sel' : '') + (d === today() ? ' now' : '') + (i % 6 ? '' : ' we'), 'aria-label': md(d), 'aria-pressed': String(on), onclick: () => jump(d) }, h('b', {}, String(+d.slice(8))));
+  }));
+  const head = () => { // 日付の列、日付、終日の予定
     const t = today();
-    const days = Array.from({ length: 3 * n }, (_, i) => C.addDays(sel, i - n));
-    const all = items(days[0], days[3 * n - 1]);
-    const shown = days.slice(n, 2 * n);
-    pager.replaceChildren(...days.map((d) => {
-      const box = h('div', { class: 'evs' });
-      C.columns(C.onDay(all, d).filter((x) => !full(x))).forEach(({ x, col, cols }) => {
-        const el = block(x);
-        place(el, x.s, x.e);
-        el.style.left = `${col / cols * 100}%`;
-        el.style.width = `calc(${100 / cols}% - 2px)`;
-        box.append(el);
-      });
-      return h('div', { class: 'page', 'data-d': d, inert: !shown.includes(d) }, box, d === t && h('div', { class: 'nowline' }));
-    }));
-    const ws = C.addDays(sel, -C.dow(sel));
-    strip.replaceChildren(...[-7, 0, 7].map((o) => h('div', { inert: o !== 0 }, Array.from({ length: 7 }, (_, i) => {
-      const d = C.addDays(ws, o + i);
-      return h('button', { type: 'button', class: (shown.includes(d) ? 'sel' : '') + (d === t ? ' now' : '') + (i % 6 ? '' : ' we'), 'aria-label': md(d), 'aria-pressed': String(shown.includes(d)), onclick: () => jump(d) }, h('b', {}, String(+d.slice(8))));
-    }))));
-    label.replaceChildren(...(n === 1 ? [h('h2', {}, `${sel.slice(0, 4)}年${+sel.slice(5, 7)}月${+sel.slice(8)}日 ${WD[C.dow(sel)]}曜日`)] : shown.map((d) => h('h2', { class: d === t ? 'now' : '' }, `${+d.slice(8)}日(${WD[C.dow(d)]})`))));
+    const list = shown();
+    const w = weekOf(sel);
+    if (w !== weeks.goal()) weeks.to(w, Math.abs(w - weeks.goal()) === 1);
+    weeks.redo();
+    label.replaceChildren(...(n === 1 ? [h('h2', {}, `${sel.slice(0, 4)}年${+sel.slice(5, 7)}月${+sel.slice(8)}日 ${WD[C.dow(sel)]}曜日`)] : list.map((d) => h('h2', { class: d === t ? 'now' : '' }, `${+d.slice(8)}日(${WD[C.dow(d)]})`))));
     label.className = 'dlabel' + (n > 1 ? ' two' : '');
-    const tops = shown.map((d) => C.onDay(all, d).filter(full));
+    const all = items(list[0], list[n - 1]);
+    const tops = list.map((d) => C.onDay(all, d).filter(full));
     alls.hidden = !tops.some((l) => l.length);
     alls.replaceChildren(h('small', {}, '終日'), ...tops.map((l) => h('div', {}, l.map((x) => h('button', { type: 'button', class: `all c-${x.cal}`, onclick: () => eventSheet(x) }, x.title)))));
-    tickHours(shown.includes(t));
+    tickHours(list.includes(t));
     renderBar();
-    centre();
   };
   const tickHours = (now) => {
     const m = nowMin();
@@ -537,11 +633,13 @@ function dayPages() {
     const dir = Math.sign(C.diff(sel, d));
     if (!dir) return;
     sel = d;
-    paint(true);
+    days.to(C.diff(base, d));
+    head();
     if (!calm()) pager.animate([{ transform: `translateX(${dir * 36}px)`, opacity: 0.2 }, { transform: 'none', opacity: 1 }], { duration: 200, easing: 'ease-out' });
   };
-  settle(pager, width, (k) => { if (k !== n || dirty) { sel = C.addDays(sel, k - n); paint(true); } });
-  settle(strip, () => strip.clientWidth, (k) => { if (k !== 1) jump(C.addDays(sel, (k - 1) * 7)); });
+  const weeks = slider(strip, 1, weekRow, { aim: (k, was) => jump(C.addDays(sel, (k - was) * 7)) });
+  const daybox = h('div', { class: 'daybox' }, hourCol, pager);
+  const days = slider(pager, n, page, { zone: daybox, held: () => !!drag, turn: (k) => { const d = C.addDays(base, k); if (d !== sel) { sel = d; head(); } } });
 
   // 長押し
   let skipClick = false;
@@ -576,7 +674,7 @@ function dayPages() {
       drag.s = snap(from + (m.clientY - y0) / PX * 60, len);
       show();
     };
-    const stop = () => { off(); if (drag) { drag = null; paint(true); } };
+    const stop = () => { off(); if (drag) { drag = null; days.redo(); } };
     const up = async () => {
       const got = drag;
       if (!got) return off();
@@ -594,8 +692,10 @@ function dayPages() {
     addEventListener('pointercancel', stop);
   });
 
-  return { head: [weekHead(), strip, label, alls], body: [h('div', { class: 'daybox' }, hourCol, pager)], refresh: () => paint(), tick: () => tickHours(Array.from({ length: n }, (_, i) => C.addDays(sel, i)).includes(today())), enter: (smooth) => {
-    paint(true);
+  return { head: [weekHead(), strip, label, alls], body: [daybox], refresh: () => { if (!drag) { days.redo(); head(); } }, tick: () => tickHours(shown().includes(today())), leave: () => { days.stop(); weeks.stop(); }, enter: (smooth) => {
+    days.to(C.diff(base, sel));
+    weeks.to(weekOf(sel));
+    head();
     const list = C.onDay(items(sel, sel), sel).filter((x) => !full(x));
     const m = sel === today() ? nowMin() - 90 : Math.min(...list.map((x) => x.s), 540) - 30;
     scrollTo({ top: Math.max(0, m) / 60 * PX, behavior: smooth && !calm() ? 'smooth' : 'auto' });
